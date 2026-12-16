@@ -1,0 +1,11 @@
+{
+  "name": "Immich Screensaver",
+  "author": "Josh",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": ["utility"],
+    "description": "Manage the Immich photo screensaver: connection, slideshow, stories, captions and exclusions.",
+    "image": ""
+  }
+}

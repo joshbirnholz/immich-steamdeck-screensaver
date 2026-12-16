@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Install Immich Screensaver
+Exec=konsole --workdir %k/.. -e bash -c "./install.sh; read -p 'Press Enter to close'"
+Terminal=false

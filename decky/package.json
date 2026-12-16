@@ -1,0 +1,17 @@
+{
+  "name": "immich-screensaver-decky",
+  "version": "1.0.0",
+  "description": "Manage the Immich photo screensaver from Game Mode",
+  "type": "module",
+  "scripts": { "build": "rollup -c", "watch": "rollup -c -w" },
+  "license": "MIT",
+  "devDependencies": {
+    "@decky/rollup": "^1.0.1",
+    "@decky/ui": "^4.7.2",
+    "@types/react": "18.3.3",
+    "@types/react-dom": "18.3.0",
+    "rollup": "^4.18.0",
+    "typescript": "^5.4.5"
+  },
+  "dependencies": { "@decky/api": "^1.1.2", "tslib": "^2.6.2" }
+}

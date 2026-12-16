@@ -1,0 +1,54 @@
+{
+  "server_url": "http://192.168.1.50:2283",
+  "api_key": "PASTE-YOUR-IMMICH-API-KEY",
+  "email": "",
+  "password": "",
+  "insecure_tls": false,
+  "ca_file": "",
+  "headers": {},
+
+  "playlist_size": 300,
+  "refresh_minutes": 120,
+  "mix": { "memories": 0.30, "people": 0.35, "nature": 0.25, "favorites": 0.10 },
+  "people": { "only_named": true, "include": [], "exclude": [], "max_people": 12 },
+
+  "captions": { "mode": "smart", "home_places": [], "common_share": 0.08, "min_gap": 4 },
+  "stories": { "enabled": true, "share": 0.35, "min_photos": 3, "max_photos": 6, "event_days": 3, "spacing": 8,
+              "over_the_years": { "enabled": true, "share": 0.12, "min_years": 3 },
+              "then_and_now": { "enabled": true, "share": 0.06, "min_years_apart": 3 } },
+  "burst_seconds": 60,
+  "event_cooldown": 30,
+  "no_repeat_hours": 48,
+  "places": { "provider": "off", "url": "https://nominatim.openstreetmap.org/reverse", "interval_seconds": 1.1, "precision": 3 },
+  "exclude_people": [],
+  "exclude_albums": [],
+  "hide_album": "Screensaver Hide",
+  "scene_minutes": 10,
+  "exclude_queries": [
+    "Magic: The Gathering trading card",
+    "close-up photo of a trading card",
+    "collectible card game cards on a table",
+    "digital Magic card render with card frame and text box",
+    "screenshot of a video game",
+    { "query": "photo of a figurine", "sessions": false }
+  ],
+  "exclude_query_sure": 5,
+  "exclude_text_words": 25,
+  "exclude_text_confirm_words": 6,
+  "exclude_query_depth": 600,
+  "exclude_session_minutes": 30,
+  "exclude_session_min_hits": 12,
+  "require_camera_metadata": false,
+
+  "cache_max_mb": 150,
+  "cache_max_age_days": 3,
+
+  "player": {
+    "seconds_per_photo": 12,
+    "transition_seconds": 2.5,
+    "ken_burns": true,
+    "pair_portraits": true,
+    "show_captions": true,
+    "show_clock": false
+  }
+}

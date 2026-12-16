@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+node_modules/
+decky/dist/*.map
+config.json
+.cache/

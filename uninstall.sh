@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -u
+STEAM_ROOT="${STEAM_ROOT:-$HOME/.steam/root}"; [ -d "$STEAM_ROOT/config" ] || STEAM_ROOT="$HOME/.local/share/Steam"
+systemctl --user disable --now immich-screensaver.service 2>/dev/null
+rm -f "$HOME/.config/systemd/user/immich-screensaver.service"
+rm -rf "$STEAM_ROOT/config/uioverrides/screensavers/immich-photos" "$HOME/.local/share/immich-screensaver" "$HOME/.cache/immich-screensaver"
+systemctl --user daemon-reload
+if [ -d "$HOME/homebrew/plugins/Immich Screensaver" ]; then
+  echo "Removing the Decky plugin (asks for your sudo password)..."
+  sudo rm -rf "$HOME/homebrew/plugins/Immich Screensaver" && sudo systemctl restart plugin_loader
+fi
+echo "Removed. Your config ($HOME/.config/immich-screensaver) was kept."
