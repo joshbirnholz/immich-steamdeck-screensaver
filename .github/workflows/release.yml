@@ -1,8 +1,10 @@
-# Pushing a tag like v1.2.0 builds the plugin and publishes a release with the zip the Deck's updater downloads.
+# Pushing a change to VERSION on main builds the plugin and publishes release v<VERSION> (creating the tag) with the zip the Deck's updater downloads.
 name: release
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths: [VERSION, ".github/workflows/release.yml"]
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -10,16 +12,33 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 20, cache: npm, cache-dependency-path: decky/package-lock.json }
-      - name: Tag must match VERSION
+      - name: Is this version already released?
+        id: chk
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          [ "${GITHUB_REF_NAME#v}" = "$(tr -d '[:space:]' < VERSION)" ] || { echo "tag $GITHUB_REF_NAME doesn't match VERSION $(cat VERSION)"; exit 1; }
+          VER="v$(tr -d '[:space:]' < VERSION)"
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+          if gh release view "$VER" >/dev/null 2>&1; then echo "$VER already has a release; nothing to do"; echo "skip=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-node@v4
+        if: steps.chk.outputs.skip != 'true'
+        with: { node-version: 20, cache: npm, cache-dependency-path: decky/package-lock.json }
+      - name: Plugin version must match VERSION
+        if: steps.chk.outputs.skip != 'true'
+        run: |
+          python3 - <<'PY'
+          import json
+          v = open("VERSION").read().strip(); p = json.load(open("decky/package.json"))["version"]
+          assert v == p, f"VERSION {v} and decky/package.json {p} differ (use scripts/release.sh)"
+          PY
       - name: Check the helper
+        if: steps.chk.outputs.skip != 'true'
         run: python3 -m py_compile immich_proxy.py decky/main.py
       - name: Build the Decky plugin
+        if: steps.chk.outputs.skip != 'true'
         run: cd decky && npm ci && npm run build
       - name: Package
+        if: steps.chk.outputs.skip != 'true'
         run: |
           mkdir -p out stage/immich-screensaver "stage/Immich Screensaver/dist"
           tar --exclude=.git --exclude=.github --exclude=node_modules --exclude='decky/dist/*.map' --exclude=tests --exclude=__pycache__ -cf - . | tar -xf - -C stage/immich-screensaver
@@ -29,6 +48,7 @@ jobs:
           (cd stage && zip -qr ../out/Immich-Screensaver-decky.zip "Immich Screensaver")
           (cd out && sha256sum immich-screensaver.zip Immich-Screensaver-decky.zip > SHA256SUMS && cat SHA256SUMS)
       - name: Publish release
+        if: steps.chk.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" out/immich-screensaver.zip out/Immich-Screensaver-decky.zip out/SHA256SUMS --title "$GITHUB_REF_NAME" --generate-notes
+        run: gh release create "${{ steps.chk.outputs.ver }}" out/immich-screensaver.zip out/Immich-Screensaver-decky.zip out/SHA256SUMS --target "$GITHUB_SHA" --title "${{ steps.chk.outputs.ver }}" --generate-notes

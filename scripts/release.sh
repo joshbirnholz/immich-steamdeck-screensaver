@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Cut a new release:  bash scripts/release.sh 1.1.0
-# Bumps VERSION and the plugin version, rebuilds the plugin, commits, tags and pushes. GitHub Actions publishes the release;
+# Bumps VERSION and the plugin version, rebuilds the plugin, commits and pushes to main. GitHub Actions sees the new VERSION, tags it and publishes the release;
 # Decky devices with auto-update on pick it up within about a day.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -16,6 +16,5 @@ PY
 (cd decky && npm ci --silent && npm run build --silent)
 git add -A
 git commit -m "Release v$NEW"
-git tag -a "v$NEW" -m "v$NEW"
-git push origin HEAD "v$NEW"
-echo "Tagged v$NEW. Watch the build: https://github.com/$(git remote get-url origin | sed -E 's#.*github.com[:/]##; s#\.git$##')/actions"
+git push origin HEAD
+echo "Pushed v$NEW. Watch the build: https://github.com/$(git remote get-url origin | sed -E 's#.*github.com[:/]##; s#\.git$##')/actions"

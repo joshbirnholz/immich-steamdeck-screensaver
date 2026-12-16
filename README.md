@@ -159,8 +159,8 @@ To rebuild the plugin yourself: `cd decky && npm install && npm run build`.
 
 ## Publishing and automatic updates
 The code lives at https://github.com/joshbirnholz/immich-steamdeck-screensaver (public, so Decks can check it without credentials).
-- **Releases.** `bash scripts/release.sh 1.1.0` bumps `VERSION` and the plugin version, rebuilds the plugin, commits, tags `v1.1.0` and pushes.
-  GitHub Actions (`.github/workflows/release.yml`) then publishes a release with `immich-screensaver.zip`, `Immich-Screensaver-decky.zip` and `SHA256SUMS`.
+- **Releases.** `bash scripts/release.sh 1.1.0` bumps `VERSION` and the plugin version, rebuilds the plugin, commits and pushes to `main`.
+  GitHub Actions (`.github/workflows/release.yml`) sees the new `VERSION`, creates the tag `v1.1.0` itself and publishes a release with `immich-screensaver.zip`, `Immich-Screensaver-decky.zip` and `SHA256SUMS`.
   The first publish is `bash scripts/publish.sh`.
 - **Updates on the Deck.** The plugin's *Updates* section checks the latest release (about once a day, or *Check for updates*). *Update to x.y.z*
   downloads the zip, checks it against `SHA256SUMS`, makes sure the helper is valid Python, keeps a copy of the old files, replaces the screensaver
