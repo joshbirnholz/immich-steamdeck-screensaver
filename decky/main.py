@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import os
+import ssl
 import re
 import shutil
 import subprocess
@@ -209,12 +210,33 @@ def _saver_dir():
     return os.path.join(roots[0], "config/uioverrides/screensavers", SAVER_NAME)
 
 
+CA_BUNDLES = ("/etc/ssl/certs/ca-certificates.crt", "/etc/ca-certificates/extracted/tls-ca-bundle.pem",
+              "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem")
+
+
+def _ssl_context():
+    """Decky runs plugins on its own bundled Python, whose OpenSSL often can't find SteamOS's certificate store. Verification stays on:
+    we point it at the system's CA bundle explicitly."""
+    ctx = ssl.create_default_context()
+    if ctx.cert_store_stats().get("x509_ca", 0) == 0 or not _tls_default_ok():
+        for p in CA_BUNDLES:
+            if os.path.isfile(p):
+                ctx = ssl.create_default_context(cafile=p)
+                break
+    return ctx
+
+
+def _tls_default_ok():
+    return bool(ssl.get_default_verify_paths().cafile and os.path.isfile(ssl.get_default_verify_paths().cafile)) or \
+        bool(os.environ.get("SSL_CERT_FILE") and os.path.isfile(os.environ["SSL_CERT_FILE"]))
+
+
 def _http(url, limit=2 * 1024 * 1024, accept="application/vnd.github+json"):
     host = urllib.parse.urlparse(url).hostname or ""
     if host not in GH_HOSTS and host != urllib.parse.urlparse(API).hostname:
         raise ValueError(f"refusing to download from {host}")
     req = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": "immich-screensaver-decky"})
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with urllib.request.urlopen(req, timeout=30, context=_ssl_context()) as r:
         data = r.read(limit + 1)
     if len(data) > limit:
         raise ValueError("download is larger than expected")
