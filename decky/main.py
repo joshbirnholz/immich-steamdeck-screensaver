@@ -353,6 +353,54 @@ def _user_systemctl(*args):
     return subprocess.run(["systemctl", "--user", *args], env=env, capture_output=True, text=True, timeout=30)
 
 
+def _enable_unit():
+    """What `systemctl --user enable` does, without needing a user bus: link the unit into default.target.wants so it starts at login."""
+    wants = os.path.join(HOME, ".config/systemd/user/default.target.wants")
+    os.makedirs(wants, exist_ok=True)
+    link = os.path.join(wants, SERVICE)
+    if os.path.lexists(link):
+        os.remove(link)
+    os.symlink(UNIT_PATH, link)
+
+
+def _helper_running():
+    try:
+        if _user_systemctl("is-active", SERVICE).stdout.strip() == "active":
+            return True
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:                                                      # no usable user bus from here: look for the process itself
+        return subprocess.run(["pgrep", "-f", "immich_proxy.py"], capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _spawn_helper():
+    """Last resort when systemd can't be reached: run the helper directly (until the next reboot, when systemd or Decky starts it again)."""
+    py = "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else "python3"
+    env = {k: v for k, v in os.environ.items() if k not in ("LD_LIBRARY_PATH", "PYTHONPATH", "PYTHONHOME")}
+    log = open(os.path.join(HOME, ".cache", "immich-screensaver-helper.log"), "ab") if os.path.isdir(os.path.join(HOME, ".cache")) else subprocess.DEVNULL
+    subprocess.Popen([py, HELPER, "--config", CONF], stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True, env=env)
+
+
+def _start_helper():
+    """Start the helper by the best route available. Returns (ok, note)."""
+    note = ""
+    try:
+        _user_systemctl("daemon-reload")
+        r = _user_systemctl("start", SERVICE)
+        if r.returncode == 0:
+            return True, ""
+        note = (r.stderr.strip() or "systemctl failed")[:160]
+    except (OSError, subprocess.SubprocessError) as e:
+        note = str(e)[:160]
+    try:
+        _spawn_helper()
+        return True, f"started directly because systemd said: {note}"
+    except OSError as e:
+        return False, f"{note}; {e}"
+
+
 def _install_fresh():
     """First-time install from the latest release: screensaver page, helper, starter config, and the background service."""
     if not (os.path.isdir(os.path.join(HOME, ".steam/root/config")) or os.path.isdir(os.path.join(HOME, ".local/share/Steam/config"))):
@@ -377,15 +425,12 @@ def _install_fresh():
     os.makedirs(os.path.dirname(UNIT_PATH), exist_ok=True)
     with open(UNIT_PATH, "w") as f:
         f.write(_unit_text())
-    note = ""
+    _enable_unit()                                            # autostart at login, even if systemctl can't be reached from here
     try:
-        for args in (("daemon-reload",), ("enable", SERVICE), ("restart", SERVICE)):
-            r = _user_systemctl(*args)
-            if r.returncode != 0:
-                note = (r.stderr.strip() or "systemctl failed")[:160]
-                break
-    except (OSError, subprocess.SubprocessError) as e:
-        note = str(e)[:160]
+        _user_systemctl("enable", SERVICE)                    # harmless duplicate when the bus works
+    except (OSError, subprocess.SubprocessError):
+        pass
+    _, note = _start_helper()
     return {"ok": True, "version": info["latest"], "service_note": note,
             "message": f"installed {info['latest']}" + (f" (couldn't start the helper: {note})" if note else "")}
 
@@ -422,10 +467,78 @@ def _poke_helper(cfg, action="restart"):
     open(os.path.join(d, action), "w").close()
 
 
+def _do_apply():
+    cfg = _read()
+    try:
+        r = _apply(cfg)
+        if "updated" in r["message"]:
+            _poke_helper(cfg)
+    except (ValueError, OSError, zipfile.BadZipFile, SyntaxError, urllib.error.URLError) as e:
+        decky.logger.error(f"update failed: {e}")
+        return {"ok": False, "message": str(e)[:200], "update": _update_view(cfg)}
+    return dict(r, update=_update_view(cfg))
+
+
+def _do_request_plugin_update():
+    """Ask the root-owned updater (installed by install.sh) to install the latest plugin release. Decky restarts when it's done."""
+    cfg = _read()
+    if not os.path.exists(UPDATER_UNIT):
+        return {"ok": False, "message": "silent plugin updates aren't set up - run install.sh --decky --self-update"}
+    try:
+        p = _plugin_request_file(cfg)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(str(time.time()))
+    except OSError as e:
+        return {"ok": False, "message": str(e)[:200]}
+    return {"ok": True, "message": "updating the plugin - Decky restarts in a few seconds"}
+
+
+_tasks = []
+
+
+async def _auto_update_loop():
+    await asyncio.sleep(90)                      # let Game Mode settle after boot
+    while True:
+        try:
+            cfg = await asyncio.to_thread(_read)
+            last = (await asyncio.to_thread(_update_view, cfg)).get("checked", 0)
+            if time.time() - last > 20 * 3600:
+                info = await asyncio.to_thread(_check, cfg)
+                if _get(cfg, "update.auto", False) and not info.get("error"):
+                    r = await asyncio.to_thread(_do_apply)
+                    decky.logger.info(f"auto-update: {r.get('message')}")
+                v = await asyncio.to_thread(_update_view, cfg, info)
+                if _get(cfg, "update.auto_plugin", False) and v["plugin_stale"] and v["plugin_updater"] and not info.get("error"):
+                    req = _plugin_request_file(cfg)
+                    if not os.path.exists(req) or time.time() - os.path.getmtime(req) > 20 * 3600:
+                        decky.logger.info("auto-update: asking the root updater to install the new plugin")
+                        await asyncio.to_thread(_do_request_plugin_update)
+        except Exception as e:  # noqa: BLE001
+            decky.logger.error(f"auto-update loop: {e}")
+        await asyncio.sleep(3600)
+
+
+async def _ensure_helper():
+    """Decky starts with Game Mode, so this is a second route to a running helper after every boot."""
+    await asyncio.sleep(25)
+    try:
+        if await asyncio.to_thread(lambda: _is_installed() and not _helper_running()):
+            ok, note = await asyncio.to_thread(_start_helper)
+            decky.logger.info(f"helper wasn't running at startup; started: {ok} {note}")
+    except Exception as e:  # noqa: BLE001
+        decky.logger.error(f"ensure helper: {e}")
+
+
+
 class Plugin:
     async def get_settings(self):
-        cfg = await asyncio.to_thread(_read)
-        return {"exists": os.path.exists(CONF), "settings": _view(cfg)}
+        try:
+            cfg = await asyncio.to_thread(_read)
+            return {"exists": os.path.exists(CONF), "settings": _view(cfg)}
+        except (ValueError, OSError, TypeError, AttributeError) as e:
+            decky.logger.error(f"get_settings: {e}")
+            return {"exists": os.path.exists(CONF), "settings": None, "error": f"couldn't read {CONF}: {str(e)[:150]}"}
 
     async def save_settings(self, patch: dict):
         """patch: {path: value, ...} for SCALARS/LISTS, plus api_key/email/password, headers_set/headers_remove, auth_mode."""
@@ -516,13 +629,15 @@ class Plugin:
         return await asyncio.to_thread(run)
 
     async def start_helper(self):
-        """For when the helper isn't running at all (e.g. it was waiting for a server address)."""
+        """For when the helper isn't running at all."""
         def run():
-            try:
-                r = _systemctl("restart", SERVICE)
-                return {"ok": r.returncode == 0, "error": r.stderr.strip()[:200]}
-            except (OSError, subprocess.SubprocessError) as e:
-                return {"ok": False, "error": str(e)}
+            if os.path.exists(UNIT_PATH):
+                try:
+                    _enable_unit()
+                except OSError:
+                    pass
+            ok, note = _start_helper()
+            return {"ok": ok, "error": note}
         return await asyncio.to_thread(run)
 
 
@@ -537,33 +652,10 @@ class Plugin:
         return await asyncio.to_thread(run)
 
     async def apply_update(self):
-        def run():
-            cfg = _read()
-            try:
-                r = _apply(cfg)
-                if "updated" in r["message"]:
-                    _poke_helper(cfg)
-            except (ValueError, OSError, zipfile.BadZipFile, SyntaxError, urllib.error.URLError) as e:
-                decky.logger.error(f"update failed: {e}")
-                return {"ok": False, "message": str(e)[:200], "update": _update_view(cfg)}
-            return dict(r, update=_update_view(cfg))
-        return await asyncio.to_thread(run)
+        return await asyncio.to_thread(_do_apply)
 
     async def update_plugin(self):
-        """Ask the root-owned updater (installed by install.sh) to install the latest plugin release. Decky restarts when it's done."""
-        def run():
-            cfg = _read()
-            if not os.path.exists(UPDATER_UNIT):
-                return {"ok": False, "message": "silent plugin updates aren't set up - run install.sh --decky --self-update"}
-            try:
-                p = _plugin_request_file(cfg)
-                os.makedirs(os.path.dirname(p), exist_ok=True)
-                with open(p, "w") as f:
-                    f.write(str(time.time()))
-            except OSError as e:
-                return {"ok": False, "message": str(e)[:200]}
-            return {"ok": True, "message": "updating the plugin - Decky restarts in a few seconds"}
-        return await asyncio.to_thread(run)
+        return await asyncio.to_thread(_do_request_plugin_update)
 
     async def install_screensaver(self):
         def run():
@@ -585,32 +677,15 @@ class Plugin:
             return dict(r, update=_update_view(cfg))
         return await asyncio.to_thread(run)
 
-    async def _auto_update_loop(self):
-        await asyncio.sleep(90)                      # let Game Mode settle after boot
-        while True:
-            try:
-                cfg = await asyncio.to_thread(_read)
-                last = (await asyncio.to_thread(_update_view, cfg)).get("checked", 0)
-                if time.time() - last > 20 * 3600:
-                    info = await asyncio.to_thread(_check, cfg)
-                    if _get(cfg, "update.auto", False) and not info.get("error"):
-                        r = await self.apply_update()
-                        decky.logger.info(f"auto-update: {r.get('message')}")
-                    v = await asyncio.to_thread(_update_view, cfg, info)
-                    if _get(cfg, "update.auto_plugin", False) and v["plugin_stale"] and v["plugin_updater"] and not info.get("error"):
-                        req = _plugin_request_file(cfg)
-                        if not os.path.exists(req) or time.time() - os.path.getmtime(req) > 20 * 3600:
-                            decky.logger.info("auto-update: asking the root updater to install the new plugin")
-                            await self.update_plugin()
-            except Exception as e:  # noqa: BLE001
-                decky.logger.error(f"auto-update loop: {e}")
-            await asyncio.sleep(3600)
-
     async def _main(self):
         decky.logger.info("Immich Screensaver plugin loaded")
-        self._updater = asyncio.get_event_loop().create_task(self._auto_update_loop())
+        try:
+            loop = asyncio.get_event_loop()
+            _tasks.extend([loop.create_task(_ensure_helper()), loop.create_task(_auto_update_loop())])
+        except Exception as e:  # noqa: BLE001
+            decky.logger.error(f"background tasks didn't start: {e}")      # never let this stop the panel from working
 
     async def _unload(self):
-        if getattr(self, "_updater", None):
-            self._updater.cancel()
+        for t in _tasks:
+            t.cancel()
         decky.logger.info("Immich Screensaver plugin unloaded")

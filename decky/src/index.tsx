@@ -11,7 +11,7 @@ type Status = {
   places?: { enabled: boolean; cached: number; pending: number }; shown_recently?: number; log?: string[];
 };
 
-const getSettings = callable<[], { exists: boolean; settings: Settings }>("get_settings");
+const getSettings = callable<[], { exists: boolean; settings: Settings | null; error?: string }>("get_settings");
 const saveSettings = callable<[Settings], { ok: boolean; error?: string; settings?: Settings }>("save_settings");
 const getStatus = callable<[], Status>("get_status");
 const testConnection = callable<[], { ok: boolean; user?: string; error?: string }>("test_connection");
@@ -111,18 +111,27 @@ const Panel: FC = () => {
   const [st, setSt] = useState<Status | null>(null);
   const [busy, setBusy] = useState("");
   const [up, setUp] = useState<Update | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const [newHeader, setNewHeader] = useState({ name: "", value: "" });
   const pending = useRef<Settings>({});
   const timer = useRef<number>();
 
   const refreshStatus = useCallback(() => { getStatus().then(setSt).catch(() => {}); }, []);
   useEffect(() => {
-    getSettings().then((r) => { setS(r.settings); setExists(r.exists); }).catch(() => {});
+    setLoadError("");
+    let alive = true;
+    const slow = window.setTimeout(() => { if (alive) setLoadError("The plugin's background part didn't answer. It may have failed to start."); }, 8000);
+    getSettings().then((r) => {
+      if (!alive) return;
+      window.clearTimeout(slow);
+      if (r.settings) { setS(r.settings); setExists(r.exists); setLoadError(""); } else setLoadError(r.error || "Couldn't read the settings.");
+    }).catch((e) => { if (alive) { window.clearTimeout(slow); setLoadError(`The plugin's background part isn't responding (${String(e).slice(0, 120)}).`); } });
     refreshStatus();
     getUpdate().then(setUp).catch(() => {});
     const id = window.setInterval(refreshStatus, 3000);
-    return () => window.clearInterval(id);
-  }, [refreshStatus]);
+    return () => { alive = false; window.clearTimeout(slow); window.clearInterval(id); };
+  }, [refreshStatus, attempt]);
 
   // Changes are shown at once and sent together a moment later (a slider drag is many changes).
   const flush = useCallback(async () => {
@@ -142,7 +151,19 @@ const Panel: FC = () => {
 
   const run = async (name: string, fn: () => Promise<void>) => { setBusy(name); try { await fn(); } finally { setBusy(""); } };
 
-  if (!s) return <PanelSection><PanelSectionRow>Loading…</PanelSectionRow></PanelSection>;
+  if (!s) {
+    return (
+      <PanelSection>
+        <PanelSectionRow><div style={{ fontSize: 13 }}>{loadError || "Loading…"}</div></PanelSectionRow>
+        {loadError && (
+          <>
+            <PanelSectionRow><div style={{ fontSize: 11, opacity: 0.7 }}>Details are in Decky's log for this plugin: ~/homebrew/logs/Immich Screensaver/</div></PanelSectionRow>
+            <PanelSectionRow><ButtonItem layout="below" onClick={() => setAttempt(attempt + 1)}>Try again</ButtonItem></PanelSectionRow>
+          </>
+        )}
+      </PanelSection>
+    );
+  }
 
   const mixTotal = ["memories", "people", "nature", "favorites"].reduce((a, k) => a + (s[`mix.${k}`] || 0), 0) || 1;
   const stateLine = !st ? "…" : st.needs_install ? "The screensaver isn't installed on this Deck yet"

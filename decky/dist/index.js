@@ -97,17 +97,37 @@ const Panel = () => {
     const [st, setSt] = SP_REACT.useState(null);
     const [busy, setBusy] = SP_REACT.useState("");
     const [up, setUp] = SP_REACT.useState(null);
+    const [loadError, setLoadError] = SP_REACT.useState("");
+    const [attempt, setAttempt] = SP_REACT.useState(0);
     const [newHeader, setNewHeader] = SP_REACT.useState({ name: "", value: "" });
     const pending = SP_REACT.useRef({});
     const timer = SP_REACT.useRef();
     const refreshStatus = SP_REACT.useCallback(() => { getStatus().then(setSt).catch(() => { }); }, []);
     SP_REACT.useEffect(() => {
-        getSettings().then((r) => { setS(r.settings); setExists(r.exists); }).catch(() => { });
+        setLoadError("");
+        let alive = true;
+        const slow = window.setTimeout(() => { if (alive)
+            setLoadError("The plugin's background part didn't answer. It may have failed to start."); }, 8000);
+        getSettings().then((r) => {
+            if (!alive)
+                return;
+            window.clearTimeout(slow);
+            if (r.settings) {
+                setS(r.settings);
+                setExists(r.exists);
+                setLoadError("");
+            }
+            else
+                setLoadError(r.error || "Couldn't read the settings.");
+        }).catch((e) => { if (alive) {
+            window.clearTimeout(slow);
+            setLoadError(`The plugin's background part isn't responding (${String(e).slice(0, 120)}).`);
+        } });
         refreshStatus();
         getUpdate().then(setUp).catch(() => { });
         const id = window.setInterval(refreshStatus, 3000);
-        return () => window.clearInterval(id);
-    }, [refreshStatus]);
+        return () => { alive = false; window.clearTimeout(slow); window.clearInterval(id); };
+    }, [refreshStatus, attempt]);
     // Changes are shown at once and sent together a moment later (a slider drag is many changes).
     const flush = SP_REACT.useCallback(async () => {
         const patch = pending.current;
@@ -135,9 +155,16 @@ const Panel = () => {
     finally {
         setBusy("");
     } };
-    if (!s)
-        return window.SP_REACT.createElement(DFL.PanelSection, null,
-            window.SP_REACT.createElement(DFL.PanelSectionRow, null, "Loading\u2026"));
+    if (!s) {
+        return (window.SP_REACT.createElement(DFL.PanelSection, null,
+            window.SP_REACT.createElement(DFL.PanelSectionRow, null,
+                window.SP_REACT.createElement("div", { style: { fontSize: 13 } }, loadError || "Loading…")),
+            loadError && (window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
+                window.SP_REACT.createElement(DFL.PanelSectionRow, null,
+                    window.SP_REACT.createElement("div", { style: { fontSize: 11, opacity: 0.7 } }, "Details are in Decky's log for this plugin: ~/homebrew/logs/Immich Screensaver/")),
+                window.SP_REACT.createElement(DFL.PanelSectionRow, null,
+                    window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", onClick: () => setAttempt(attempt + 1) }, "Try again"))))));
+    }
     const mixTotal = ["memories", "people", "nature", "favorites"].reduce((a, k) => a + (s[`mix.${k}`] || 0), 0) || 1;
     const stateLine = !st ? "…" : st.needs_install ? "The screensaver isn't installed on this Deck yet"
         : !st.configured ? "Needs a server address and login"
