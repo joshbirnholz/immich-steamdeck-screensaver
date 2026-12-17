@@ -3,6 +3,7 @@
 #   bash install.sh             asks whether to install the Decky plugin too
 #   bash install.sh --decky     installs / updates the Decky plugin without asking
 #   bash install.sh --no-decky  skips it without asking
+#   bash install.sh --self-update / --no-self-update   lets the plugin update itself silently (installs a small root-owned updater)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 NAME="immich-photos"
@@ -15,7 +16,11 @@ UNITS="$HOME/.config/systemd/user"
 DECKY_DIR="$HOME/homebrew/plugins"
 DECKY_DEST="$DECKY_DIR/Immich Screensaver"
 WANT_DECKY=""
-for a in "$@"; do case "$a" in --decky) WANT_DECKY=y;; --no-decky) WANT_DECKY=n;; esac; done
+WANT_SELF=""
+REPO="${REPO:-joshbirnholz/immich-steamdeck-screensaver}"
+UNIT_DIR="${UNIT_DIR:-/etc/systemd/system}"
+ROOT_DIR="$HOME/homebrew/immich-screensaver"
+for a in "$@"; do case "$a" in --decky) WANT_DECKY=y;; --no-decky) WANT_DECKY=n;; --self-update) WANT_SELF=y;; --no-self-update) WANT_SELF=n;; esac; done
 
 [ -d "$STEAM_ROOT" ] || { echo "Can't find your Steam folder ($STEAM_ROOT)."; exit 1; }
 command -v python3 >/dev/null || { echo "python3 is required."; exit 1; }
@@ -34,6 +39,18 @@ if [ -z "$WANT_DECKY" ]; then
     WANT_DECKY=n
   fi
 fi
+
+if [ "$WANT_DECKY" = y ] && [ -z "$WANT_SELF" ]; then
+  if [ -t 0 ] && [ -f "$HERE/updater/plugin_updater.py" ]; then
+    echo "The plugin can also update itself in the background. That installs a small root-owned updater service whose only job is to"
+    echo "install the latest verified release of this plugin from github.com/$REPO (the screensaver itself updates without it)."
+    read -r -p "Allow silent plugin updates? [Y/n] " A
+    case "${A:-y}" in [Nn]*) WANT_SELF=n;; *) WANT_SELF=y;; esac
+  else
+    WANT_SELF=n
+  fi
+fi
+[ "$WANT_DECKY" = y ] || WANT_SELF=n
 
 mkdir -p "$SAVER" "$BIN" "$CONF" "$UNITS"
 cp "$HERE"/player/{index.html,style.css,player.js} "$SAVER/"
@@ -107,6 +124,32 @@ if [ "$WANT_DECKY" = y ]; then
     sudo cp "$HERE/decky/main.py" "$HERE/decky/plugin.json" "$HERE/decky/package.json" "$DECKY_DEST/"
     sudo cp "$HERE/decky/dist/index.js" "$DECKY_DEST/dist/"
     sudo chmod -R a+rX "$DECKY_DEST"
+    if [ "$WANT_SELF" = y ]; then
+      mkdir -p "$HOME/.cache/immich-screensaver/plugin-update"; : > "$HOME/.cache/immich-screensaver/plugin-update/request"
+      sudo mkdir -p "$ROOT_DIR"
+      sudo install -m 755 -o root -g root "$HERE/updater/plugin_updater.py" "$ROOT_DIR/plugin-updater.py"
+      sudo tee "$UNIT_DIR/immich-plugin-update.service" >/dev/null <<UNIT
+[Unit]
+Description=Update the Immich Screensaver Decky plugin to the latest release
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 $ROOT_DIR/plugin-updater.py --repo $REPO --plugin-dir "$DECKY_DEST"
+UNIT
+      sudo tee "$UNIT_DIR/immich-plugin-update.path" >/dev/null <<UNIT
+[Unit]
+Description=Watch for a request to update the Immich Screensaver plugin
+
+[Path]
+PathChanged=$HOME/.cache/immich-screensaver/plugin-update/request
+Unit=immich-plugin-update.service
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+      sudo systemctl daemon-reload
+      sudo systemctl enable --now immich-plugin-update.path && echo "Silent plugin updates are set up (turn them on in the plugin's Updates section)."
+    fi
     sudo systemctl restart plugin_loader && echo "Decky plugin installed. Open the Quick Access menu (...) > Decky > Immich Screensaver."
   else
     echo "Couldn't get sudo (SteamOS needs a password set: run 'passwd' once). Skipped; re-run 'bash install.sh --decky' afterwards."

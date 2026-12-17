@@ -29,6 +29,8 @@ const getStatus = callable("get_status");
 const testConnection = callable("test_connection");
 const control = callable("control");
 const startHelper = callable("start_helper");
+const installScreensaver = callable("install_screensaver");
+const updatePlugin = callable("update_plugin");
 const getUpdate = callable("get_update");
 const checkUpdate = callable("check_update");
 const applyUpdate = callable("apply_update");
@@ -137,7 +139,7 @@ const Panel = () => {
         return window.SP_REACT.createElement(DFL.PanelSection, null,
             window.SP_REACT.createElement(DFL.PanelSectionRow, null, "Loading\u2026"));
     const mixTotal = ["memories", "people", "nature", "favorites"].reduce((a, k) => a + (s[`mix.${k}`] || 0), 0) || 1;
-    const stateLine = !st ? "…" : !st.installed ? "Helper not installed - run install.sh"
+    const stateLine = !st ? "…" : st.needs_install ? "The screensaver isn't installed on this Deck yet"
         : !st.configured ? "Needs a server address and login"
             : !st.running ? "Helper isn't running"
                 : st.error ? `Problem: ${st.error}`
@@ -154,13 +156,21 @@ const Panel = () => {
                     " looked up",
                     st.places.pending ? `, ${st.places.pending} to go` : "",
                     st.building ? " · rebuilding playlist…" : ""))),
+            st?.needs_install && (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
+                window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", disabled: busy === "install", description: "Downloads the latest release from GitHub and sets it up", onClick: () => run("install", async () => {
+                        const r = await installScreensaver();
+                        toast(r.ok ? `Installed ${r.version}. Enter your Immich address and login below, then pick "immich-photos" under Settings > Customization > Screensaver.` : `Install failed: ${r.message}`);
+                        refreshStatus();
+                        getUpdate().then(setUp).catch(() => { });
+                        getSettings().then((g) => { setS(g.settings); setExists(g.exists); }).catch(() => { });
+                    }) }, busy === "install" ? "Installing…" : "Install screensaver"))),
             window.SP_REACT.createElement(DFL.PanelSectionRow, null,
-                window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", disabled: busy === "test", onClick: () => run("test", async () => {
+                window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", disabled: busy === "test" || !!st?.needs_install, onClick: () => run("test", async () => {
                         const r = await testConnection();
                         toast(r.ok ? `Connected to Immich as ${r.user}` : `Can't connect: ${r.error}`);
                     }) }, busy === "test" ? "Testing…" : "Test connection")),
             window.SP_REACT.createElement(DFL.PanelSectionRow, null,
-                window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", disabled: !st?.running, onClick: async () => { await control("rebuild"); toast("Building a fresh playlist"); } }, "Rebuild playlist now")),
+                window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", disabled: !st?.running || !!st?.needs_install, onClick: async () => { await control("rebuild"); toast("Building a fresh playlist"); } }, "Rebuild playlist now")),
             up?.available && (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
                 window.SP_REACT.createElement("div", { style: { fontSize: 13, color: "#8fd18f" } },
                     "Update available: ",
@@ -168,7 +178,7 @@ const Panel = () => {
                     " (you have ",
                     up.installed || "?",
                     ")"))),
-            st && st.installed && !st.running && (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
+            st && st.installed && !st.needs_install && !st.running && (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
                 window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", onClick: async () => { const r = await startHelper(); toast(r.ok ? "Helper started" : `Couldn't start it: ${r.error || "unknown"}`); setTimeout(refreshStatus, 2500); } }, "Start helper")))),
         window.SP_REACT.createElement(Section, { title: "Connection", open: !exists || (st ? !st.configured : false) },
             window.SP_REACT.createElement(Text, { label: "Immich address", placeholder: "https://photos.example.com", value: s.server_url || "", onCommit: (v) => set({ server_url: v }, true) }),
@@ -255,13 +265,24 @@ const Panel = () => {
                     }) }, "Go back to the previous version"))),
             window.SP_REACT.createElement(Toggle, { label: "Update automatically", description: "Checks about once a day and installs new releases of the screensaver", checked: s["update.auto"], onChange: (v) => set({ "update.auto": v }, true) }),
             window.SP_REACT.createElement(Text, { label: "GitHub repository", value: s["update.repo"] || "", onCommit: (v) => set({ "update.repo": v }, true) }),
-            up?.plugin_stale && (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
+            up?.plugin_updater ? (window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
+                window.SP_REACT.createElement(Toggle, { label: "Update this plugin silently too", description: "Installs new plugin versions in the background; Decky restarts for a moment afterwards", checked: s["update.auto_plugin"], onChange: (v) => set({ "update.auto_plugin": v }, true) }),
+                up.plugin_stale && (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
+                    window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", description: `This panel is ${up.plugin}; ${up.latest} is out`, onClick: async () => { const r = await updatePlugin(); toast(r.message); } }, "Update the plugin now"))),
+                up.plugin_result?.message && window.SP_REACT.createElement(DFL.PanelSectionRow, null,
+                    window.SP_REACT.createElement("div", { style: { fontSize: 11, opacity: 0.7 } },
+                        "Last plugin update: ",
+                        up.plugin_result.message)))) : (up?.plugin_stale && (window.SP_REACT.createElement(DFL.PanelSectionRow, null,
                 window.SP_REACT.createElement("div", { style: { fontSize: 11, opacity: 0.7 } },
-                    "This plugin panel is version ",
+                    "This panel is version ",
                     up.plugin,
-                    ". Updates replace the screensaver itself; to update the panel too, unzip the new release on the Deck and run ",
+                    " (latest ",
+                    up.latest,
+                    "). Updating the panel needs root: run ",
+                    window.SP_REACT.createElement("b", null, "bash install.sh --decky --self-update"),
+                    " once to allow silent plugin updates, or re-run ",
                     window.SP_REACT.createElement("b", null, "bash install.sh --decky"),
-                    ".")))),
+                    " from the new release."))))),
         window.SP_REACT.createElement(Section, { title: "Maintenance" },
             window.SP_REACT.createElement(DFL.PanelSectionRow, null,
                 window.SP_REACT.createElement(DFL.ButtonItem, { layout: "below", description: "Photos shown recently can appear again", onClick: async () => { await control("forget"); toast("Forgot what was shown recently"); } }, "Forget recently shown")),

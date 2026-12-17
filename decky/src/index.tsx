@@ -6,7 +6,7 @@ import { FC, ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
 type Settings = Record<string, any>;
 type Status = {
-  configured: boolean; installed: boolean; running: boolean; age?: number; now?: number;
+  configured: boolean; installed: boolean; needs_install?: boolean; running: boolean; age?: number; now?: number;
   playlist_items?: number; stories?: number; built_at?: number; building?: boolean; error?: string;
   places?: { enabled: boolean; cached: number; pending: number }; shown_recently?: number; log?: string[];
 };
@@ -17,7 +17,9 @@ const getStatus = callable<[], Status>("get_status");
 const testConnection = callable<[], { ok: boolean; user?: string; error?: string }>("test_connection");
 const control = callable<[string], { ok: boolean }>("control");
 const startHelper = callable<[], { ok: boolean; error?: string }>("start_helper");
-type Update = { installed: string; plugin: string; latest: string; checked: number; error: string; available: boolean; plugin_stale: boolean; notes: string; can_rollback: boolean };
+type Update = { installed: string; plugin: string; latest: string; checked: number; error: string; available: boolean; plugin_stale: boolean; notes: string; can_rollback: boolean; plugin_updater: boolean; plugin_result: { when?: number; message?: string } };
+const installScreensaver = callable<[], { ok: boolean; message: string; version?: string }>("install_screensaver");
+const updatePlugin = callable<[], { ok: boolean; message: string }>("update_plugin");
 const getUpdate = callable<[], Update>("get_update");
 const checkUpdate = callable<[], Update>("check_update");
 const applyUpdate = callable<[], { ok: boolean; message: string; update?: Update }>("apply_update");
@@ -143,7 +145,7 @@ const Panel: FC = () => {
   if (!s) return <PanelSection><PanelSectionRow>Loading…</PanelSectionRow></PanelSection>;
 
   const mixTotal = ["memories", "people", "nature", "favorites"].reduce((a, k) => a + (s[`mix.${k}`] || 0), 0) || 1;
-  const stateLine = !st ? "…" : !st.installed ? "Helper not installed - run install.sh"
+  const stateLine = !st ? "…" : st.needs_install ? "The screensaver isn't installed on this Deck yet"
     : !st.configured ? "Needs a server address and login"
     : !st.running ? "Helper isn't running"
     : st.error ? `Problem: ${st.error}`
@@ -162,19 +164,28 @@ const Panel: FC = () => {
             </div>
           </PanelSectionRow>
         )}
+        {st?.needs_install && (
+          <PanelSectionRow>
+            <ButtonItem layout="below" disabled={busy === "install"} description="Downloads the latest release from GitHub and sets it up" onClick={() => run("install", async () => {
+              const r = await installScreensaver();
+              toast(r.ok ? `Installed ${r.version}. Enter your Immich address and login below, then pick "immich-photos" under Settings > Customization > Screensaver.` : `Install failed: ${r.message}`);
+              refreshStatus(); getUpdate().then(setUp).catch(() => {}); getSettings().then((g) => { setS(g.settings); setExists(g.exists); }).catch(() => {});
+            })}>{busy === "install" ? "Installing…" : "Install screensaver"}</ButtonItem>
+          </PanelSectionRow>
+        )}
         <PanelSectionRow>
-          <ButtonItem layout="below" disabled={busy === "test"} onClick={() => run("test", async () => {
+          <ButtonItem layout="below" disabled={busy === "test" || !!st?.needs_install} onClick={() => run("test", async () => {
             const r = await testConnection();
             toast(r.ok ? `Connected to Immich as ${r.user}` : `Can't connect: ${r.error}`);
           })}>{busy === "test" ? "Testing…" : "Test connection"}</ButtonItem>
         </PanelSectionRow>
         <PanelSectionRow>
-          <ButtonItem layout="below" disabled={!st?.running} onClick={async () => { await control("rebuild"); toast("Building a fresh playlist"); }}>Rebuild playlist now</ButtonItem>
+          <ButtonItem layout="below" disabled={!st?.running || !!st?.needs_install} onClick={async () => { await control("rebuild"); toast("Building a fresh playlist"); }}>Rebuild playlist now</ButtonItem>
         </PanelSectionRow>
         {up?.available && (
           <PanelSectionRow><div style={{ fontSize: 13, color: "#8fd18f" }}>Update available: {up.latest} (you have {up.installed || "?"})</div></PanelSectionRow>
         )}
-        {st && st.installed && !st.running && (
+        {st && st.installed && !st.needs_install && !st.running && (
           <PanelSectionRow>
             <ButtonItem layout="below" onClick={async () => { const r = await startHelper(); toast(r.ok ? "Helper started" : `Couldn't start it: ${r.error || "unknown"}`); setTimeout(refreshStatus, 2500); }}>Start helper</ButtonItem>
           </PanelSectionRow>
@@ -289,12 +300,25 @@ const Panel: FC = () => {
         <Toggle label="Update automatically" description="Checks about once a day and installs new releases of the screensaver"
           checked={s["update.auto"]} onChange={(v) => set({ "update.auto": v }, true)} />
         <Text label="GitHub repository" value={s["update.repo"] || ""} onCommit={(v) => set({ "update.repo": v }, true)} />
-        {up?.plugin_stale && (
-          <PanelSectionRow>
-            <div style={{ fontSize: 11, opacity: 0.7 }}>
-              This plugin panel is version {up.plugin}. Updates replace the screensaver itself; to update the panel too, unzip the new release on the Deck and run <b>bash install.sh --decky</b>.
-            </div>
-          </PanelSectionRow>
+        {up?.plugin_updater ? (
+          <>
+            <Toggle label="Update this plugin silently too" description="Installs new plugin versions in the background; Decky restarts for a moment afterwards"
+              checked={s["update.auto_plugin"]} onChange={(v) => set({ "update.auto_plugin": v }, true)} />
+            {up.plugin_stale && (
+              <PanelSectionRow>
+                <ButtonItem layout="below" description={`This panel is ${up.plugin}; ${up.latest} is out`} onClick={async () => { const r = await updatePlugin(); toast(r.message); }}>Update the plugin now</ButtonItem>
+              </PanelSectionRow>
+            )}
+            {up.plugin_result?.message && <PanelSectionRow><div style={{ fontSize: 11, opacity: 0.7 }}>Last plugin update: {up.plugin_result.message}</div></PanelSectionRow>}
+          </>
+        ) : (
+          up?.plugin_stale && (
+            <PanelSectionRow>
+              <div style={{ fontSize: 11, opacity: 0.7 }}>
+                This panel is version {up.plugin} (latest {up.latest}). Updating the panel needs root: run <b>bash install.sh --decky --self-update</b> once to allow silent plugin updates, or re-run <b>bash install.sh --decky</b> from the new release.
+              </div>
+            </PanelSectionRow>
+          )
         )}
       </Section>
 

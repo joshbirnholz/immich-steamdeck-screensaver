@@ -169,3 +169,18 @@ The code lives at https://github.com/joshbirnholz/immich-steamdeck-screensaver (
 - **The panel itself** is Decky's folder (owned by root), so the updater doesn't replace it; the panel tells you when it's older than the release,
   and `bash install.sh --decky` from the new zip updates it. Changes that are only in the screensaver/helper need nothing more.
 - The checksum guards against a corrupt or swapped download, not against someone with push access to the repo, so keep GitHub 2FA on.
+
+## Installing only the plugin
+`Immich-Screensaver-decky.zip` (a release asset) works on its own: install it with Decky's developer-mode *Install from ZIP*, open the panel, and press
+**Install screensaver**. That downloads the latest release, checks it against `SHA256SUMS`, installs the screensaver page and helper, creates a starter
+`config.json` (never overwriting one that exists) and sets up and starts the background service. Enter your Immich address and login in the
+panel's *Connection* section, then pick "immich-photos" under Game Mode > Settings > Customization > Screensaver (restart Steam if it isn't listed).
+
+## Silent plugin updates (optional, needs one sudo)
+The screensaver and helper update without root. The panel itself lives in Decky's root-owned folder, so updating it silently needs a
+small root-owned updater: `bash install.sh --decky --self-update` (or answer Y to the question) installs `~/homebrew/immich-screensaver/plugin-updater.py`
+plus a systemd path unit that runs it when the panel writes `~/.cache/immich-screensaver/plugin-update/request`.
+- The updater accepts nothing from the panel. It fetches the latest release of the repository baked into its unit, checks the zip against `SHA256SUMS`,
+  requires the zip's plugin version to match the release, replaces only `main.py`, `plugin.json`, `package.json` and `dist/index.js`, then restarts Decky.
+- Turn it on with *Update this plugin silently too* in the panel's Updates section, or press *Update the plugin now*. The result of the last run is shown there.
+- Remove it with `bash uninstall.sh`. It uses root only for that one job; the panel itself still runs as your user.

@@ -39,6 +39,8 @@ SAVER_NAME = "immich-photos"
 DEFAULT_REPO = "joshbirnholz/immich-steamdeck-screensaver"
 ASSET = "immich-screensaver.zip"
 API = os.environ.get("IMMICH_SAVER_API", "https://api.github.com")      # overridden only by tests
+PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
+UPDATER_UNIT = os.path.join(os.environ.get("IMMICH_UNIT_DIR", "/etc/systemd/system"), "immich-plugin-update.path")   # installed by install.sh (root)
 GH_HOSTS = {"github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"}
 MAX_ZIP = 25 * 1024 * 1024
 # The only files an update may write. Anything else in the zip is ignored.
@@ -68,6 +70,7 @@ SCALARS = {
     "captions.mode": ("choice", ("smart", "always", "never")),
     "places.provider": ("choice", ("off", "nominatim")),
     "update.auto": ("bool",),
+    "update.auto_plugin": ("bool",),
     "update.repo": ("repo",),
 }
 # What the helper uses when a key is absent from config.json (mirrors DEFAULTS in immich_proxy.py), so the UI always has a value to show.
@@ -78,7 +81,7 @@ FALLBACK = {
     "mix.memories": 0.30, "mix.people": 0.35, "mix.nature": 0.25, "mix.favorites": 0.10, "people.only_named": True,
     "stories.enabled": True, "stories.share": 0.35, "stories.over_the_years.enabled": True, "stories.then_and_now.enabled": True,
     "captions.mode": "smart", "places.provider": "off", "server_url": "",
-    "update.auto": False, "update.repo": DEFAULT_REPO,
+    "update.auto": False, "update.auto_plugin": False, "update.repo": DEFAULT_REPO,
 }
 LISTS = ("exclude_people", "exclude_albums", "exclude_queries", "captions.home_places")
 SECRETS = ("api_key", "email", "password")
@@ -195,11 +198,15 @@ def _plugin_version():
 
 
 def _saver_dir():
-    for root in (os.path.join(HOME, ".steam/root"), os.path.join(HOME, ".local/share/Steam")):
+    roots = (os.path.join(HOME, ".steam/root"), os.path.join(HOME, ".local/share/Steam"))
+    for root in roots:
         d = os.path.join(root, "config/uioverrides/screensavers", SAVER_NAME)
         if os.path.isdir(d):
             return d
-    return os.path.join(HOME, ".steam/root/config/uioverrides/screensavers", SAVER_NAME)
+    for root in roots:                                        # not installed yet: use the Steam folder that exists
+        if os.path.isdir(os.path.join(root, "config")):
+            return os.path.join(root, "config/uioverrides/screensavers", SAVER_NAME)
+    return os.path.join(roots[0], "config/uioverrides/screensavers", SAVER_NAME)
 
 
 def _http(url, limit=2 * 1024 * 1024, accept="application/vnd.github+json"):
@@ -242,6 +249,19 @@ def _check(cfg):
     return info
 
 
+def _plugin_request_file(cfg):
+    return os.path.join(_cache_dir(cfg), "plugin-update", "request")
+
+
+def _plugin_result():
+    try:
+        with open(os.path.join(PLUGIN_DIR, "last_update.txt")) as f:
+            when, _, msg = f.read().strip().partition(" ")
+        return {"when": float(when), "message": msg}
+    except (OSError, ValueError):
+        return {}
+
+
 def _update_view(cfg, info=None):
     if info is None:
         try:
@@ -255,15 +275,12 @@ def _update_view(cfg, info=None):
         "available": bool(latest and not info.get("error") and _ver(latest) > _ver(cur)),
         "plugin_stale": bool(latest and plug and _ver(latest) > _ver(plug)),
         "notes": info.get("notes", ""), "can_rollback": os.path.isdir(PREV_DIR),
+        "plugin_updater": os.path.exists(UPDATER_UNIT), "plugin_result": _plugin_result(),
     }
 
 
-def _apply(cfg):
-    info = _check(cfg)
-    if info["error"]:
-        raise ValueError(info["error"])
-    if not _ver(info["latest"]) > _ver(_installed_version()):
-        return {"ok": True, "message": "already up to date"}
+def _download_zip(info, wanted):
+    """Download the release zip, check it against SHA256SUMS and return {path inside the project: bytes} for the wanted paths."""
     blob = _http(info["zip_url"], MAX_ZIP, "application/octet-stream")
     sums = _http(info["sums_url"], 64 * 1024, "application/octet-stream").decode("utf-8", "replace")
     digest = hashlib.sha256(blob).hexdigest()
@@ -275,12 +292,22 @@ def _apply(cfg):
     for name in zf.namelist():
         parts = name.split("/", 1)
         rel = parts[1] if len(parts) == 2 else ""
-        if rel in PAYLOAD and not name.endswith("/") and ".." not in name:
+        if rel in wanted and not name.endswith("/") and ".." not in name:
             files[rel] = zf.read(name)
-    missing = [p for p in PAYLOAD if p not in files]
+    missing = [p for p in wanted if p not in files]
     if missing:
         raise ValueError(f"the release is missing {', '.join(missing)}")
     compile(files["immich_proxy.py"], "immich_proxy.py", "exec")        # refuse an update that isn't even valid Python
+    return files
+
+
+def _apply(cfg):
+    info = _check(cfg)
+    if info["error"]:
+        raise ValueError(info["error"])
+    if not _ver(info["latest"]) > _ver(_installed_version()):
+        return {"ok": True, "message": "already up to date"}
+    files = _download_zip(info, list(PAYLOAD))
     saver = _saver_dir()
     # keep what is installed now so a bad update can be undone
     shutil.rmtree(PREV_DIR, ignore_errors=True)
@@ -293,8 +320,79 @@ def _apply(cfg):
     return {"ok": True, "message": f"updated to {info['latest']}"}
 
 
+UNIT_PATH = os.path.join(HOME, ".config/systemd/user", SERVICE)
+
+
+def _unit_text():
+    return f"""[Unit]
+Description=Immich photo screensaver helper
+
+[Service]
+ExecStart=/usr/bin/python3 {HELPER} --config {CONF}
+Restart=always
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=default.target
+"""
+
+
+def _is_installed():
+    return os.path.exists(HELPER) and os.path.isdir(_saver_dir()) and os.path.exists(UNIT_PATH)
+
+
+def _user_systemctl(*args):
+    uid = os.getuid()
+    try:
+        import pwd
+        uid = pwd.getpwnam(getattr(decky, "DECKY_USER", "") or "deck").pw_uid
+    except (ImportError, KeyError):
+        pass
+    env = dict(os.environ, XDG_RUNTIME_DIR=f"/run/user/{uid}", DBUS_SESSION_BUS_ADDRESS=f"unix:path=/run/user/{uid}/bus")
+    return subprocess.run(["systemctl", "--user", *args], env=env, capture_output=True, text=True, timeout=30)
+
+
+def _install_fresh():
+    """First-time install from the latest release: screensaver page, helper, starter config, and the background service."""
+    if not (os.path.isdir(os.path.join(HOME, ".steam/root/config")) or os.path.isdir(os.path.join(HOME, ".local/share/Steam/config"))):
+        raise ValueError("couldn't find Steam's config folder - has Steam been run on this account?")
+    cfg = _read()
+    info = _check(cfg)
+    if info["error"]:
+        raise ValueError(info["error"])
+    files = _download_zip(info, list(PAYLOAD) + ["config.example.json"])
+    saver = _saver_dir()
+    example = files.pop("config.example.json")
+    _install_files(files, saver)
+    if not os.path.exists(CONF):                              # never overwrite a config that is already there
+        starter = json.loads(example)
+        for k in ("api_key", "email", "password"):
+            starter[k] = ""
+        starter["server_url"] = ""
+        _write(starter)
+    port = _read().get("port", 8123)
+    with open(os.path.join(saver, "config.js"), "w") as f:
+        f.write(f'window.IMMICH_SAVER = {{ base: "http://127.0.0.1:{port}" }};\n')
+    os.makedirs(os.path.dirname(UNIT_PATH), exist_ok=True)
+    with open(UNIT_PATH, "w") as f:
+        f.write(_unit_text())
+    note = ""
+    try:
+        for args in (("daemon-reload",), ("enable", SERVICE), ("restart", SERVICE)):
+            r = _user_systemctl(*args)
+            if r.returncode != 0:
+                note = (r.stderr.strip() or "systemctl failed")[:160]
+                break
+    except (OSError, subprocess.SubprocessError) as e:
+        note = str(e)[:160]
+    return {"ok": True, "version": info["latest"], "service_note": note,
+            "message": f"installed {info['latest']}" + (f" (couldn't start the helper: {note})" if note else "")}
+
+
 def _install_files(files, saver):
     os.makedirs(saver, exist_ok=True)
+    os.makedirs(BIN_DIR, exist_ok=True)
     for rel, data in files.items():
         dest = os.path.join(BIN_DIR if PAYLOAD[rel] == "helper" else saver, os.path.basename(rel))
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dest))
@@ -375,7 +473,7 @@ class Plugin:
         def run():
             cfg = _read()
             info = {"configured": bool(cfg.get("server_url") and (cfg.get("api_key") or (cfg.get("email") and cfg.get("password")))),
-                    "installed": os.path.exists(HELPER), "running": False}
+                    "installed": os.path.exists(HELPER), "needs_install": not _is_installed(), "running": False}
             p = os.path.join(_cache_dir(cfg), "status.json")
             try:
                 age = time.time() - os.path.getmtime(p)
@@ -451,6 +549,31 @@ class Plugin:
             return dict(r, update=_update_view(cfg))
         return await asyncio.to_thread(run)
 
+    async def update_plugin(self):
+        """Ask the root-owned updater (installed by install.sh) to install the latest plugin release. Decky restarts when it's done."""
+        def run():
+            cfg = _read()
+            if not os.path.exists(UPDATER_UNIT):
+                return {"ok": False, "message": "silent plugin updates aren't set up - run install.sh --decky --self-update"}
+            try:
+                p = _plugin_request_file(cfg)
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "w") as f:
+                    f.write(str(time.time()))
+            except OSError as e:
+                return {"ok": False, "message": str(e)[:200]}
+            return {"ok": True, "message": "updating the plugin - Decky restarts in a few seconds"}
+        return await asyncio.to_thread(run)
+
+    async def install_screensaver(self):
+        def run():
+            try:
+                return _install_fresh()
+            except (ValueError, OSError, zipfile.BadZipFile, SyntaxError, urllib.error.URLError) as e:
+                decky.logger.error(f"install failed: {e}")
+                return {"ok": False, "message": str(e)[:200]}
+        return await asyncio.to_thread(run)
+
     async def rollback_update(self):
         def run():
             cfg = _read()
@@ -473,6 +596,12 @@ class Plugin:
                     if _get(cfg, "update.auto", False) and not info.get("error"):
                         r = await self.apply_update()
                         decky.logger.info(f"auto-update: {r.get('message')}")
+                    v = await asyncio.to_thread(_update_view, cfg, info)
+                    if _get(cfg, "update.auto_plugin", False) and v["plugin_stale"] and v["plugin_updater"] and not info.get("error"):
+                        req = _plugin_request_file(cfg)
+                        if not os.path.exists(req) or time.time() - os.path.getmtime(req) > 20 * 3600:
+                            decky.logger.info("auto-update: asking the root updater to install the new plugin")
+                            await self.update_plugin()
             except Exception as e:  # noqa: BLE001
                 decky.logger.error(f"auto-update loop: {e}")
             await asyncio.sleep(3600)
