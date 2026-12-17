@@ -81,12 +81,27 @@ c["server_url"], c["api_key"], c["email"], c["password"] = url.strip(), key.stri
 json.dump(c, open(p, "w"), indent=2)
 PY
 fi
-PORT="$(python3 -c "import json,sys;print(json.load(open('$CONF/config.json')).get('port',8123))")"
+CONF_BAD="$(python3 -c "
+import json
+try: json.load(open('$CONF/config.json'))
+except Exception as e: print(e)")"
+if [ -n "$CONF_BAD" ]; then
+  echo
+  echo "Warning: $CONF/config.json isn't valid JSON ($CONF_BAD)."
+  echo "Your file was left untouched. Fix it (a missing or extra comma near that line is the usual cause), or move it aside"
+  echo "(mv $CONF/config.json $CONF/config.broken.json) and re-run this installer to start from a fresh one."
+  echo
+fi
+PORT="$(python3 -c "
+import json
+try: print(json.load(open('$CONF/config.json')).get('port',8123))
+except Exception: print(8123)")"
 echo "window.IMMICH_SAVER = { base: \"http://127.0.0.1:$PORT\" };" > "$SAVER/config.js"
 
 READY="$(python3 -c "
 import json
-c = json.load(open('$CONF/config.json'))
+try: c = json.load(open('$CONF/config.json'))
+except Exception: c = {}
 print('yes' if c.get('server_url') and (c.get('api_key') or (c.get('email') and c.get('password'))) and 'PASTE' not in c.get('api_key','') else 'no')")"
 CHECK_FAILED=""
 if [ "$READY" = yes ]; then

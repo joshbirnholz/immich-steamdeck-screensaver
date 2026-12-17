@@ -1663,7 +1663,21 @@ def main():
     ap.add_argument("--ping", action="store_true", help="quick connection test (prints one JSON line), then exit")
     ap.add_argument("--check", action="store_true", help="test the connection and print what a playlist would contain, then exit")
     args = ap.parse_args()
-    cfg = load_config(args.config)
+    try:
+        cfg = load_config(args.config)
+    except ValueError as e:                # invalid JSON: say so plainly, and (when serving) wait for it to be fixed instead of crash-looping
+        msg = f"{args.config} isn't valid JSON ({e}). Fix it - a missing or extra comma near that line is the usual cause."
+        if args.ping:
+            print(json.dumps({"ok": False, "error": msg}))
+            sys.exit(1)
+        if args.check:
+            sys.exit(msg)
+        log(msg)
+        base = os.path.getmtime(args.config)
+        while os.path.getmtime(args.config) == base:
+            time.sleep(2)
+        time.sleep(3)
+        os.execv(sys.executable, [sys.executable] + sys.argv)
     complete = bool(cfg["server_url"] and (cfg["api_key"] or (cfg["email"] and cfg["password"])))
     if not complete and (args.ping or args.check):
         msg = f"Set server_url plus either api_key or email and password in {args.config} (or in the Decky plugin)"
