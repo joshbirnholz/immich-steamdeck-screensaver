@@ -16,11 +16,11 @@ def ver(v):
     return tuple(int(x) for x in re.findall(r"\d+", str(v))[:4])
 
 
-def get(url, api, limit):
+def get(url, api, limit, accept="application/octet-stream"):
     host = urllib.parse.urlparse(url).hostname
     if host not in HOSTS and host != urllib.parse.urlparse(api).hostname:
         raise ValueError(f"refusing to download from {host}")
-    req = urllib.request.Request(url, headers={"User-Agent": "immich-screensaver-plugin-updater", "Accept": "application/octet-stream"})
+    req = urllib.request.Request(url, headers={"User-Agent": "immich-screensaver-plugin-updater", "Accept": accept})
     with urllib.request.urlopen(req, timeout=40) as r:
         data = r.read(limit + 1)
     if len(data) > limit:
@@ -50,7 +50,7 @@ def main():
     try:
         with open(os.path.join(a.plugin_dir, "package.json")) as f:
             cur = json.load(f).get("version", "0")
-        rel = json.loads(get(f"{a.api}/repos/{a.repo}/releases/latest", a.api, 1 << 20))
+        rel = json.loads(get(f"{a.api}/repos/{a.repo}/releases/latest", a.api, 1 << 20, "application/vnd.github+json"))
         latest = str(rel["tag_name"]).lstrip("v")
         if not ver(latest) > ver(cur):
             note(f"plugin already up to date ({cur})")
